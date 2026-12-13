@@ -12,9 +12,9 @@ import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import { ethers } from 'ethers';
 import { GoogleGenAI, LiveServerMessage, Modality, FunctionDeclaration, Type } from '@google/genai';
-import { ALL_CULTURAL_NODES, REGIONAL_INFO, ALL_SUMSEL_REGIONS, findPalembangNode } from './src/constants';
-import { CONTRACT_ADDRESSES, SEPOLIA_CONFIG, STC_CULTURAL_SBT_ABI } from './src/contractData';
-import type { AgentAction, AgentContext, CulturalRegion } from './src/types';
+import { ALL_CULTURAL_NODES, REGIONAL_INFO, ALL_SUMSEL_REGIONS, findPalembangNode } from './src/constants.js';
+import { CONTRACT_ADDRESSES, SEPOLIA_CONFIG, STC_CULTURAL_SBT_ABI } from './src/contractData.js';
+import type { AgentAction, AgentContext, CulturalRegion } from './src/types.js';
 
 dotenv.config();
 

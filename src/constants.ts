@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { NodeType, UniversalNode, CulturalRegion } from './types';
+import { NodeType, UniversalNode, CulturalRegion } from './types.js';
 
 // ==========================================
 // 1. IBUKOTA PROVINSI: KOTA PALEMBANG
