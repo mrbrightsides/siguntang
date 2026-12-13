@@ -19,7 +19,7 @@ import {
   ALL_SUMSEL_REGIONS,
   findPalembangNode 
 } from './constants';
-import { UniversalNode, NodeType, CulturalRegion } from './types';
+import { UniversalNode, NodeType, CulturalRegion, AgentAction, AgentContext } from './types';
 import { HeritageMap } from './components/HeritageMap';
 import { TraceabilityHub } from './components/TraceabilityHub';
 import { STCExplorerModal } from './components/STCExplorerModal';
@@ -78,6 +78,7 @@ export default function App() {
   const [isARViewerOpen, setIsARViewerOpen] = useState(false);
   const [arTargetNode, setArTargetNode] = useState<UniversalNode | null>(null);
   const [isIntegrityLabOpen, setIsIntegrityLabOpen] = useState(false);
+  const [integrityLabTab, setIntegrityLabTab] = useState<'narrative' | 'msme' | 'visual' | 'sandbox'>('narrative');
 
   // Direct URL Hash listener for #/terms or #/tos
   useEffect(() => {
@@ -130,6 +131,136 @@ export default function App() {
     }
   };
 
+  const agentContext: AgentContext = {
+    selectedRegion,
+    activeNode: selectedNode
+      ? {
+          id: selectedNode.id,
+          name: selectedNode.name,
+          region: selectedNode.region,
+          type: selectedNode.type,
+        }
+      : null,
+    walletConnected: Boolean(wallet?.isConnected),
+    walletAddress: wallet?.address || null,
+    isSepolia: Boolean(wallet?.isSepolia),
+    language,
+  };
+
+  const handleAgentActions = (actions: AgentAction[]) => {
+    for (const action of actions) {
+      if (action.type === 'FOCUS_REGION') {
+        if (action.region && action.region !== 'All') {
+          setSelectedRegion(action.region);
+          setActiveTab('All');
+        }
+        const targetId =
+          action.region === 'All'
+            ? 'map'
+            : action.section === 'map'
+              ? 'map'
+              : 'explorer';
+        setTimeout(() => {
+          document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth' });
+        }, 80);
+      } else if (action.type === 'SCROLL_SECTION' && action.section) {
+        const sectionId = action.section;
+        setTimeout(() => {
+          document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+        }, 80);
+      } else if (action.type === 'INSPECT_NODE' && action.nodeQuery) {
+        const matched = findPalembangNode(action.nodeQuery);
+        if (matched) {
+          if (matched.region) {
+            setSelectedRegion(matched.region);
+            setActiveTab('All');
+          }
+          setSelectedNode(matched);
+        }
+      } else if (action.type === 'CONNECT_WALLET') {
+        void handleConnectWallet();
+      } else if (action.type === 'OPEN_FEATURE' && action.feature) {
+        const targetNode = action.nodeQuery ? findPalembangNode(action.nodeQuery) || null : null;
+        switch (action.feature) {
+          case 'integrity_lab':
+            if (
+              action.tab === 'narrative' ||
+              action.tab === 'msme' ||
+              action.tab === 'visual' ||
+              action.tab === 'sandbox'
+            ) {
+              setIntegrityLabTab(action.tab);
+            } else {
+              setIntegrityLabTab('narrative');
+            }
+            setIsIntegrityLabOpen(true);
+            break;
+          case 'ar_lens':
+            setArTargetNode(targetNode);
+            setIsARViewerOpen(true);
+            break;
+          case 'mint_sbt':
+            setMintTargetNode(targetNode);
+            setIsMintSBTOpen(true);
+            break;
+          case 'book_visit':
+            setBookingTargetNode(targetNode || selectedNode || PALEMBANG_NODES[0]);
+            setIsBookingOpen(true);
+            break;
+          case 'donate_stc':
+            setDonationTargetNode(targetNode || selectedNode || PALEMBANG_NODES[0]);
+            setIsDonationOpen(true);
+            break;
+          case 'musi_storyteller':
+            if (
+              action.weather === 'senja' ||
+              action.weather === 'kabut' ||
+              action.weather === 'hujan' ||
+              action.weather === 'purnama'
+            ) {
+              setStorytellerWeather(action.weather);
+            }
+            setIsStorytellerOpen(true);
+            break;
+          case 'musi_planner':
+            setIsPlannerOpen(true);
+            break;
+          case 'prasasti_digital':
+            setIsPrasastiOpen(true);
+            break;
+          case 'ai_vision':
+            setIsAIVisionOpen(true);
+            break;
+          case 'songket_motif':
+            setIsSongketModalOpen(true);
+            break;
+          case 'heritage_quiz':
+            setIsQuizModalOpen(true);
+            break;
+          case 'stc_ecosystem':
+            setIsSTCEcosystemOpen(true);
+            break;
+          case 'stc_explorer':
+            setIsExplorerOpen(true);
+            break;
+          case 'glossary':
+            if (
+              action.tab === 'all' ||
+              action.tab === 'blockchain' ||
+              action.tab === 'culture'
+            ) {
+              setGlossaryCategory(action.tab);
+            }
+            setIsGlossaryOpen(true);
+            break;
+          case 'terms_of_service':
+            setIsTermsOpen(true);
+            break;
+        }
+      }
+    }
+  };
+
   const handleTransaction = async (type: string, nodeName: string, amount: string) => {
     if (!wallet?.isConnected) {
       alert('Metamask authentication required.');
@@ -175,7 +306,7 @@ export default function App() {
       />
       
       {/* Hero Section - The Universal Gate */}
-      <section className="relative pt-32 pb-20 overflow-hidden">
+      <section id="hero" className="relative pt-32 pb-20 overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 relative z-10">
           <div className="flex flex-col lg:flex-row items-center gap-16">
             <div className="flex-1 text-center lg:text-left">              
@@ -877,9 +1008,6 @@ export default function App() {
         </div>
       </footer>
 
-      {/* AI Assistant */}
-      <AIGuide />
-
       {/* Node Detail Modal */}
       <AnimatePresence>
         {selectedNode && (
@@ -1142,11 +1270,15 @@ export default function App() {
       {/* STC Integrity Lab (FGD Dissemination Simulation) */}
       <STCIntegrityLabModal
         isOpen={isIntegrityLabOpen}
+        initialTab={integrityLabTab}
         onClose={() => setIsIntegrityLabOpen(false)}
       />
 
-      {/* Floating AI Guide & Musi Storyteller Assistant */}
-      <AIGuide />
+      {/* Floating AI Agent & Musi Storyteller Co-Pilot */}
+      <AIGuide
+        context={agentContext}
+        onExecuteActions={handleAgentActions}
+      />
     </div>
   );
 }

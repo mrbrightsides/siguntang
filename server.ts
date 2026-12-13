@@ -6,10 +6,15 @@
 import express, { Request, Response } from 'express';
 import http from 'http';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
+import { ethers } from 'ethers';
+import { GoogleGenAI, LiveServerMessage, Modality, FunctionDeclaration, Type } from '@google/genai';
+import { ALL_CULTURAL_NODES, REGIONAL_INFO, ALL_SUMSEL_REGIONS, findPalembangNode } from './src/constants';
+import { CONTRACT_ADDRESSES, SEPOLIA_CONFIG, STC_CULTURAL_SBT_ABI } from './src/contractData';
+import type { AgentAction, AgentContext, CulturalRegion } from './src/types';
 
 dotenv.config();
 
@@ -201,52 +206,418 @@ function getPrasastiFallbackData(name: string, category?: string, stone?: string
 }
 
 // ==========================================
-// 1. CHAT ENDPOINT (SIGUNTANG AI GUIDE)
+// 1. CHAT & AUTONOMOUS AGENT ENDPOINT (/api/chat)
 // ==========================================
-function getAIGuideFallbackResponse(userMessage: string): string {
-  const q = (userMessage || '').toLowerCase();
+const AGENT_TOOLS: FunctionDeclaration[] = [
+  {
+    name: 'focus_region',
+    description:
+      'Mengarahkan antarmuka SIGUNTANG (filter Explorer dan kamera Peta Heritage) ke salah satu dari 17 kabupaten/kota di Sumatera Selatan atau melihat seluruh peta Sumsel.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        region: {
+          type: Type.STRING,
+          description:
+            "Nama daerah resmi: 'Palembang', 'Pagaralam', 'Prabumulih', 'Lubuklinggau', 'Lahat', 'Ogan Ilir', 'Muara Enim', 'PALI', 'OKU', 'OKU Selatan', 'OKU Timur', 'OKI', 'Banyuasin', 'Musi Banyuasin', 'Musi Rawas', 'Muratara', 'Empat Lawang', atau 'All' khusus untuk peta seluruh Sumsel.",
+        },
+        targetSection: {
+          type: Type.STRING,
+          description: "Bagian layar yang ingin disorot: 'explorer' atau 'map'. Default 'explorer'.",
+        },
+      },
+      required: ['region'],
+    },
+  },
+  {
+    name: 'inspect_node',
+    description:
+      'Membuka jendela detail lengkap untuk simpul budaya/wisata tertentu (misal Bukit Siguntang, Jembatan Ampera, Tegur Wangi, Songket Tuan Kentang, Pulau Kemaro, dll).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        nodeQuery: {
+          type: Type.STRING,
+          description: 'Nama, kata kunci, atau ID simpul budaya yang ingin dibuka detailnya.',
+        },
+      },
+      required: ['nodeQuery'],
+    },
+  },
+  {
+    name: 'open_platform_feature',
+    description:
+      'Membuka modul atau fitur interaktif SIGUNTANG & STC secara langsung di layar pengguna.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        feature: {
+          type: Type.STRING,
+          description:
+            "Nama fitur: 'integrity_lab' (Simulasi ancaman AI vs STC), 'ar_lens' (Kamera AR Cagar Budaya), 'mint_sbt' (Klaim Soulbound Token ERC-5192), 'book_visit' (Reservasi kunjungan SBT), 'donate_stc' (Donasi Sepolia ETH), 'musi_storyteller' (Narator AI cuaca), 'musi_planner' (Perencana rute karbon rendah), 'prasasti_digital' (Generator Prasasti Pallawa), 'ai_vision' (Inspeksi Songket AI), 'songket_motif' (Ensiklopedi Motif Songket), 'heritage_quiz' (Uji Sahabat Sriwijaya), 'stc_ecosystem' (12 Modul Riset STC), 'stc_explorer' (Blockchain Explorer), 'glossary' (Kamus istilah), atau 'terms_of_service'.",
+        },
+        tab: {
+          type: Type.STRING,
+          description:
+            "Opsional. Untuk 'integrity_lab': 'narrative' (sabotase sejarah), 'msme' (pemalsuan UMKM), 'visual' (rekayasa visual & geo), atau 'sandbox' (uji publik SHA-256). Untuk 'glossary': 'all', 'blockchain', atau 'culture'.",
+        },
+        nodeQuery: {
+          type: Type.STRING,
+          description: "Opsional. Nama/ID simpul target saat membuka 'ar_lens', 'mint_sbt', 'book_visit', atau 'donate_stc'.",
+        },
+        weather: {
+          type: Type.STRING,
+          description: "Opsional khusus 'musi_storyteller': 'senja', 'kabut', 'hujan', atau 'purnama'.",
+        },
+      },
+      required: ['feature'],
+    },
+  },
+  {
+    name: 'scroll_to_section',
+    description: 'Menggulir halaman ke bagian utama tertentu pada beranda SIGUNTANG.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        section: {
+          type: Type.STRING,
+          description: "Nama bagian: 'hero', 'expedition', 'heritage-timeline', 'explorer', 'map', atau 'traceability'.",
+        },
+      },
+      required: ['section'],
+    },
+  },
+  {
+    name: 'connect_wallet',
+    description: 'Memicu permintaan koneksi dompet Web3 MetaMask pengguna untuk interaksi blockchain STC.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: {
+          type: Type.STRING,
+          description: 'Alasan singkat menghubungkan dompet Web3.',
+        },
+      },
+    },
+  },
+  {
+    name: 'lookup_cultural_nodes',
+    description:
+      'Mencari dan membaca data faktual simpul budaya serta metadata 17 kabupaten/kota di Sumatera Selatan dari basis data kurator SIGUNTANG.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        region: {
+          type: Type.STRING,
+          description: 'Opsional. Filter berdasarkan nama salah satu dari 17 kabupaten/kota di Sumsel.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Opsional. Kata kunci pencarian nama situs, jenis, atau ciri khas.',
+        },
+      },
+    },
+  },
+  {
+    name: 'verify_heritage_claim',
+    description:
+      'Memverifikasi keaslian suatu klaim/narasi sejarah terhadap arsip kurator resmi SIGUNTANG dan menghitung sidik jari SHA-256 asli vs klaim.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        siteQuery: {
+          type: Type.STRING,
+          description: 'Nama situs atau tokoh budaya yang diklaim dalam narasi tersebut.',
+        },
+        claimText: {
+          type: Type.STRING,
+          description: 'Teks klaim atau potongan narasi yang ingin diperiksa kebenarannya.',
+        },
+      },
+      required: ['siteQuery', 'claimText'],
+    },
+  },
+  {
+    name: 'check_onchain_status',
+    description:
+      'Memeriksa alamat smart contract resmi STC, jaringan Ethereum Sepolia, jumlah total Soulbound Token (ERC-5192) tercetak secara live jika RPC terjangkau, dan status dompet pengguna saat ini.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        includeLiveSupply: {
+          type: Type.BOOLEAN,
+          description: 'Apakah perlu membaca totalSupply langsung dari kontrak Sepolia saat ini.',
+        },
+      },
+    },
+  },
+];
 
-  if (q.includes('prasasti') || q.includes('pallawa') || q.includes('melayu kuno') || q.includes('sumpah') || q.includes('ikrar')) {
-    return 'Generator Prasasti Digital SIGUNTANG mengonversi komitmen pelestarian budaya Anda ke tata bahasa Melayu Kuna abad ke-7, serupa dengan gaya bahasa Prasasti Kedukan Bukit (683 M) dan Telaga Batu ("Dapunta Hyan nayik di samvau mangalap siddhayatra..."). Hasilnya mencakup transliterasi fonetik Latin, teks beraksara Pallawa/Kaganga, formula kutukan pelindung sakral (sapatha), serta langsung dapat diminting on-chain sebagai Soulbound Token (ERC-5192) yang abadi di jaringan STC.';
+function resolveRegionName(input: string): CulturalRegion | 'All' | null {
+  const norm = (input || '').trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === 'all' || norm === 'semua' || norm === 'sumsel') return 'All';
+  if (norm.includes('pagar alam') || norm === 'pagaralam') return 'Pagaralam';
+  if (norm.includes('palembang')) return 'Palembang';
+  if (norm.includes('prabumulih')) return 'Prabumulih';
+  if (norm.includes('lubuk') || norm.includes('linggau')) return 'Lubuklinggau';
+  if (norm.includes('lahat')) return 'Lahat';
+  if (norm.includes('ogan ilir') || norm === 'oi') return 'Ogan Ilir';
+  if (norm.includes('muara enim')) return 'Muara Enim';
+  if (norm === 'pali' || norm.includes('penukal')) return 'PALI';
+  if (norm.includes('oku selatan') || norm.includes('ranau')) return 'OKU Selatan';
+  if (norm.includes('oku timur') || norm.includes('belitang') || norm.includes('martapura')) return 'OKU Timur';
+  if (norm === 'oku' || norm.includes('baturaja') || norm.includes('ogan komering ulu')) return 'OKU';
+  if (norm === 'oki' || norm.includes('kayu agung') || norm.includes('ogan komering ilir')) return 'OKI';
+  if (norm.includes('musi banyuasin') || norm === 'muba' || norm.includes('sekayu')) return 'Musi Banyuasin';
+  if (norm.includes('banyuasin') || norm.includes('sembilang') || norm.includes('pangkalan balai')) return 'Banyuasin';
+  if (norm.includes('muratara') || norm.includes('musi rawas utara')) return 'Muratara';
+  if (norm.includes('musi rawas') || norm === 'mura') return 'Musi Rawas';
+  if (norm.includes('empat lawang') || norm.includes('tebing tinggi')) return 'Empat Lawang';
+
+  const exact = ALL_SUMSEL_REGIONS.find((r) => r.toLowerCase() === norm);
+  return exact || null;
+}
+
+const FEATURE_LABELS: Record<string, string> = {
+  integrity_lab: 'Buka STC Integrity Lab',
+  ar_lens: 'Buka AR Heritage Lens',
+  mint_sbt: 'Siapkan Klaim SBT (ERC-5192)',
+  book_visit: 'Buka Reservasi Kunjungan SBT',
+  donate_stc: 'Siapkan Donasi Treasury STC',
+  musi_storyteller: 'Buka AI Musi Storyteller',
+  musi_planner: 'Buka Smart Cruise Planner',
+  prasasti_digital: 'Buka Generator Prasasti Pallawa',
+  ai_vision: 'Buka AI Vision Inspector',
+  songket_motif: 'Buka Ensiklopedi Songket',
+  heritage_quiz: 'Buka Uji Sahabat Sriwijaya',
+  stc_ecosystem: 'Buka 12 Modul Riset STC',
+  stc_explorer: 'Buka STC Blockchain Explorer',
+  glossary: 'Buka Glosarium SIGUNTANG',
+  terms_of_service: 'Buka Terms of Service',
+};
+
+async function runAgentTool(
+  toolName: string,
+  args: Record<string, any>,
+  collectedActions: AgentAction[],
+  clientContext?: AgentContext
+): Promise<Record<string, any>> {
+  if (toolName === 'focus_region') {
+    const resolved = resolveRegionName(args.region || '');
+    if (!resolved) {
+      return { success: false, error: `Daerah "${args.region}" tidak ditemukan dalam 17 kabupaten/kota Sumsel.` };
+    }
+    const targetSection = args.targetSection === 'map' ? 'map' : 'explorer';
+    const regDisplay = resolved === 'All' ? 'Seluruh 17 Daerah Sumsel' : REGIONAL_INFO[resolved].name;
+    collectedActions.push({
+      type: 'FOCUS_REGION',
+      label: `${targetSection === 'map' ? 'Sorot Peta' : 'Lihat Daerah'}: ${regDisplay}`,
+      region: resolved,
+      section: targetSection,
+    });
+    const regionNodes = resolved === 'All'
+      ? ALL_CULTURAL_NODES
+      : ALL_CULTURAL_NODES.filter((n) => (n.region || 'Palembang') === resolved);
+    return {
+      success: true,
+      region: regDisplay,
+      nodeCount: regionNodes.length,
+      nodes: regionNodes.map((n) => ({ id: n.id, name: n.name, type: n.type })),
+      motto: resolved !== 'All' ? REGIONAL_INFO[resolved].motto : '17 Daerah Otonom Sumsel',
+    };
   }
 
-  if (q.includes('sbt') || q.includes('soulbound') || q.includes('proof-of-visit') || q.includes('token') || q.includes('nft') || q.includes('mint')) {
-    return 'Soulbound Token (SBT) dengan standar ERC-5192 di SIGUNTANG adalah tanda pengenal dan sertifikat digital non-transferable yang terikat permanen ke dompet Web3 Anda. SBT ini berfungsi sebagai Proof-of-Visit otentik saat Anda mengunjungi simpul budaya (seperti Jembatan Ampera, Pagoda Pulau Kemaro, Bukit Siguntang, maupun Benteng Kuto Besak). Karena tidak dapat diperjualbelikan, SBT ini menjadi reputasi abadi dan bukti kedaulatan budaya pengunjung.';
+  if (toolName === 'inspect_node') {
+    const node = findPalembangNode(args.nodeQuery || '');
+    if (!node) {
+      return {
+        success: false,
+        error: `Simpul dengan kata kunci "${args.nodeQuery}" tidak ditemukan. Gunakan lookup_cultural_nodes terlebih dahulu.`,
+      };
+    }
+    collectedActions.push({
+      type: 'INSPECT_NODE',
+      label: `Buka Detail: ${node.name}`,
+      nodeQuery: node.id,
+    });
+    return {
+      success: true,
+      node: {
+        id: node.id,
+        name: node.name,
+        region: node.region || 'Palembang',
+        type: node.type,
+        description: node.description,
+        address: node.location.address,
+      },
+    };
   }
 
-  if (q.includes('carbon') || q.includes('karbon') || q.includes('emisi') || q.includes('planner') || q.includes('rute') || q.includes('itinerary') || q.includes('cruise')) {
-    return 'Smart Heritage Itinerary & Carbon-Optimized Musi Cruise Planner menggunakan Google Search Grounding untuk merancang penjelajahan budaya Sungai Musi yang dipersonalisasi. Sistem ini memperhitungkan estimasi waktu labuh perahu ketek atau kapal wisata, menghitung jejak karbon perjalanan secara real-time melalui STC CarbonPrint, menyediakan rekomendasi aksi hijau (eco-offset seperti penanaman pohon nipah di delta Kemaro), serta memetakan tiket Proof-of-Visit SBT di setiap persinggahan.';
+  if (toolName === 'open_platform_feature') {
+    const feature = String(args.feature || '');
+    if (!FEATURE_LABELS[feature]) {
+      return { success: false, error: `Fitur "${feature}" tidak dikenal.` };
+    }
+    const matchedNode = args.nodeQuery ? findPalembangNode(args.nodeQuery) : undefined;
+    const actionLabel = matchedNode
+      ? `${FEATURE_LABELS[feature]} · ${matchedNode.name}`
+      : FEATURE_LABELS[feature];
+
+    collectedActions.push({
+      type: 'OPEN_FEATURE',
+      label: actionLabel,
+      feature: feature as AgentAction['feature'],
+      tab: args.tab,
+      nodeQuery: matchedNode ? matchedNode.id : args.nodeQuery,
+      weather: args.weather,
+    });
+    return {
+      success: true,
+      opened: feature,
+      tab: args.tab || null,
+      targetNode: matchedNode ? matchedNode.name : null,
+    };
   }
 
-  if (q.includes('curator') || q.includes('kurator') || q.includes('diorama') || q.includes('3d') || q.includes('bedah')) {
-    return 'Context-Aware AI Curator terpasang langsung di dalam Diorama 3D WebGL Sungai Musi. Saat Anda mengeklik objek landmark 3D (seperti Jembatan Ampera, Pagoda Pulau Kemaro, Bukit Siguntang, Benteng Kuto Besak, atau Kampung Arab Al-Munawar), tombol "Bedah Sejarah dengan AI Curator" langsung memicu prompt context-injection spasial dan arkeologis ke Gemini, menyajikan dialog interaktif mendalam tentang rahasia sejarah, mitologi, dan peran simpul tersebut tanpa perlu mengetik dari nol.';
+  if (toolName === 'scroll_to_section') {
+    const validSections = ['hero', 'expedition', 'heritage-timeline', 'explorer', 'map', 'traceability'];
+    const sec = validSections.includes(args.section) ? args.section : 'explorer';
+    collectedActions.push({
+      type: 'SCROLL_SECTION',
+      label: `Gulir ke Bagian: ${sec}`,
+      section: sec,
+    });
+    return { success: true, section: sec };
   }
 
-  if (q.includes('storyteller') || q.includes('persona') || q.includes('dongeng') || q.includes('tutur') || q.includes('suara') || q.includes('audio')) {
-    return 'AI Musi Storyteller menghadirkan 3 persona narator dinamis: 1) Tetua Pengayuh Ketek Sungai Musi (tutur lisan Melayu Palembang tempo dulu yang hangat dan magis), 2) Kurator Akademik Sejarah Sriwijaya (ilmiah, analitis, sarat fakta arkeologis), dan 3) Pencerita Dongeng Anak Nusantara (ramah anak dan sarat kebajikan moral). Cerita ini beradaptasi secara dinamis dengan cuaca diorama 3D (Senja Emas, Malam Purnama, Hujan Kabut Musi, atau Fajar Tropis).';
+  if (toolName === 'connect_wallet') {
+    collectedActions.push({
+      type: 'CONNECT_WALLET',
+      label: 'Hubungkan Dompet MetaMask (Sepolia)',
+    });
+    return {
+      success: true,
+      alreadyConnected: Boolean(clientContext?.walletConnected),
+      address: clientContext?.walletAddress || null,
+    };
   }
 
-  if (q.includes('blockchain') || q.includes('stc') || q.includes('traceability') || q.includes('disertasi') || q.includes('bina darma') || q.includes('khudri')) {
-    return 'Platform SIGUNTANG dan arsitektur Smart Tourism Chain (STC) dikembangkan dalam kerangka riset disertasi doktoral Dr. Akhmad Khudri di Universitas Bina Darma. Blockchain berperan sebagai Trust Layer yang mencatat hash SHA-256 pada ledger terdesentralisasi, memastikan provenance kain songket tenun tangan Tuan Kentang, mencegah distorsi sejarah folklore, memvalidasi data sensor IoT sandar perahu, dan menjaga transparansi donasi cagar budaya.';
+  if (toolName === 'lookup_cultural_nodes') {
+    const region = args.region ? resolveRegionName(args.region) : null;
+    const q = (args.query || '').trim().toLowerCase();
+    let results = ALL_CULTURAL_NODES;
+    if (region && region !== 'All') {
+      results = results.filter((n) => (n.region || 'Palembang') === region);
+    }
+    if (q) {
+      results = results.filter(
+        (n) =>
+          n.name.toLowerCase().includes(q) ||
+          n.description.toLowerCase().includes(q) ||
+          n.tags.some((t) => t.toLowerCase().includes(q)) ||
+          (n.region || '').toLowerCase().includes(q)
+      );
+    }
+    return {
+      totalFound: results.length,
+      regionsAvailableCount: ALL_SUMSEL_REGIONS.length,
+      nodes: results.slice(0, 10).map((n) => ({
+        id: n.id,
+        name: n.name,
+        region: n.region || 'Palembang',
+        type: n.type,
+        description: n.description,
+        address: n.location.address,
+        latestLedgerHash: n.traceability[n.traceability.length - 1]?.hash || null,
+      })),
+    };
   }
 
-  if (q.includes('node') || q.includes('simpul') || q.includes('ampera') || q.includes('kemaro') || q.includes('benteng') || q.includes('al-munawar') || q.includes('ketek')) {
-    return 'SIGUNTANG mengintegrasikan 9 Universal Node budaya di Palembang: 1) Bukit Siguntang (Genesis Node Sriwijaya), 2) Museum Sultan Mahmud Badaruddin II, 3) Masjid Agung SMB I, 4) Sentra Songket Tuan Kentang, 5) Jembatan Ampera, 6) Pulau Kemaro & Pagoda 9 Tingkat, 7) Perahu Ketek Dermaga Point, 8) Benteng Kuto Besak (Kawasan Bahari Keraton), dan 9) Kampung Arab Al-Munawar 13 Ulu. Semua simpul memiliki data spasial, kurasi sejarah, dan verifikasi on-chain.';
+  if (toolName === 'verify_heritage_claim') {
+    const node = findPalembangNode(args.siteQuery || '');
+    const claimText = String(args.claimText || '').trim();
+    if (!node) {
+      return {
+        foundInLedger: false,
+        verdict: 'SIMPUL TIDAK TERDAFTAR',
+        message: `Situs "${args.siteQuery}" belum terdaftar di 17 koridor node terverifikasi SIGUNTANG.`,
+      };
+    }
+
+    const authenticRecord = `${node.name} | ${node.region || 'Palembang'} | ${node.description}`;
+    const expectedSha256 = crypto.createHash('sha256').update(authenticRecord).digest('hex');
+    const submittedSha256 = crypto.createHash('sha256').update(claimText).digest('hex');
+    const exactMatch =
+      expectedSha256 === submittedSha256 ||
+      claimText.toLowerCase().trim() === node.description.toLowerCase().trim();
+
+    return {
+      foundInLedger: true,
+      nodeId: node.id,
+      nodeName: node.name,
+      region: node.region || 'Palembang',
+      curatorActor: node.traceability[0]?.actor || 'SIGUNTANG Protocol',
+      ledgerReferenceHash: node.traceability[0]?.hash || '0x0000',
+      authenticDescription: node.description,
+      expectedSha256,
+      submittedSha256,
+      cryptographicExactMatch: exactMatch,
+    };
   }
 
-  return 'Halo! Saya SIGUNTANG AI Guide. Saya dibekali kecerdasan komprehensif mengenai 9 Simpul Budaya Palembang, Ekspedisi Diorama 3D Sungai Musi, AI Musi Storyteller beradaptasi cuaca, Smart Cruise Planner berorientasi jejak karbon (STC CarbonPrint), Generator Prasasti Digital Aksara Pallawa, Context-Aware AI Curator 3D, serta protokol blockchain Smart Tourism Chain (ERC-5192 Soulbound Token, Traceability Hub, dan IoT Phygital). Silakan ajukan pertanyaan seputar budaya atau teknologi SIGUNTANG!';
+  if (toolName === 'check_onchain_status') {
+    let totalSupplyOnChain: number | null = null;
+    let rpcReachable = false;
+    if (args.includeLiveSupply !== false) {
+      try {
+        const provider = new ethers.JsonRpcProvider(SEPOLIA_CONFIG.rpcUrl);
+        const contract = new ethers.Contract(
+          CONTRACT_ADDRESSES.STC_CULTURAL_SBT,
+          STC_CULTURAL_SBT_ABI,
+          provider
+        );
+        const supplyPromise = contract.totalSupply();
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Sepolia RPC timeout')), 2500)
+        );
+        const rawSupply = await Promise.race([supplyPromise, timeoutPromise]);
+        totalSupplyOnChain = Number(rawSupply);
+        rpcReachable = true;
+      } catch {
+        rpcReachable = false;
+      }
+    }
+
+    return {
+      network: SEPOLIA_CONFIG.chainName,
+      chainId: SEPOLIA_CONFIG.chainId,
+      contracts: CONTRACT_ADDRESSES,
+      rpcReachable,
+      totalSupplyOnChain,
+      userWallet: {
+        connected: Boolean(clientContext?.walletConnected),
+        address: clientContext?.walletAddress || null,
+        isSepolia: Boolean(clientContext?.isSepolia),
+      },
+    };
+  }
+
+  return { success: false, error: `Tool "${toolName}" tidak dikenali.` };
 }
 
 app.post('/api/chat', async (req: Request, res: Response) => {
-  const { messages, stream } = req.body || {};
-  const lastMessage = Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1]?.content || 'Halo' : 'Halo';
+  const { messages, context } = req.body || {};
+  const lastMessage =
+    Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1]?.content || 'Halo' : 'Halo';
 
   try {
     const ai = getAIClient();
 
     if (!ai) {
-      return res.status(200).json({
-        text: getAIGuideFallbackResponse(lastMessage),
+      return res.status(503).json({
+        error:
+          'Layanan SIGUNTANG AI Agent memerlukan GEMINI_API_KEY aktif pada panel Settings > Secrets untuk menjalankan Gemini Function Calling.',
       });
     }
 
@@ -254,128 +625,116 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Array pesan dibutuhkan.' });
     }
 
-    const history = messages.slice(0, -1).map((m: any) => ({
+    const clientContext: AgentContext | undefined = context;
+    const contextSummary = clientContext
+      ? `\nKONTEKS LAYAR PENGGUNA SAAT INI:\n- Daerah Aktif di Explorer: ${clientContext.selectedRegion}\n- Simpul Sedang Dibuka: ${
+          clientContext.activeNode ? `${clientContext.activeNode.name} (${clientContext.activeNode.id})` : 'Tidak ada'
+        }\n- Dompet Web3 MetaMask: ${
+          clientContext.walletConnected
+            ? `Terhubung (${clientContext.walletAddress || '0x...'}, Jaringan: ${
+                clientContext.isSepolia ? 'Ethereum Sepolia' : 'Bukan Sepolia'
+              })`
+            : 'Belum terhubung'
+        }\n- Mode Bahasa UI: ${clientContext.language === 'palembang_alus' ? 'Basa Palembang Alus' : 'Bahasa Indonesia'}\n`
+      : '';
+
+    const systemInstruction = `Anda adalah SIGUNTANG AI Agent, asisten kuratorial sekaligus agen otonom cerdas untuk platform SIGUNTANG (Sistem Integrasi Gerbang Universal Node, Traceability & Artificial Intelligence Nusantara Gemilang) - Powered by Smart Tourism Chain (STC).
+Platform ini merupakan implementasi riset disertasi doktoral Dr. Akhmad Khudri di Universitas Bina Darma mengenai kedaulatan cagar budaya Sumatera Selatan berbasis blockchain (ERC-5192 SBT, Traceability, IoT Phygital) dan Generative AI.
+
+CAKUPAN TERKINI PLATFORM SIGUNTANG:
+1. 17 Daerah Otonom Provinsi Sumatera Selatan (4 Kota & 13 Kabupaten):
+   - 4 Kota: Palembang (Ibukota Provinsi / Simpul Utama: Bukit Siguntang Genesis Node, Museum SMB II, Masjid Agung, Songket Tuan Kentang, Jembatan Ampera, Pulau Kemaro, Perahu Ketek, Benteng Kuto Besak, Kampung Al-Munawar), Pagaralam (Situs Megalitikum Tegur Wangi, Ghumah Baghi, Gunung Dempo, Kopi Petik Merah), Prabumulih (Serat Nanas, Tugu Nanas), Lubuklinggau (Air Terjun Temam, Bukit Sulap).
+   - 13 Kabupaten: Lahat, Ogan Ilir (OI), Muara Enim, PALI, OKU, OKU Selatan, OKU Timur, OKI, Banyuasin, Musi Banyuasin, Musi Rawas, Muratara, dan Empat Lawang.
+2. Fitur Interaktif & AI Utama:
+   - STC Integrity Lab (4 Skenario Uji FGD: Sabotase Narasi Sejarah oleh AI, Pemalsuan UMKM Songket/Kopi, Rekayasa Visual & Geo-Spoofing, serta Sandbox SHA-256 Uji Publik).
+   - AR Heritage Lens (Kamera WebAR 3D penunjuk arah situs budaya se-Sumsel).
+   - Diorama 3D Sungai Musi & AI Musi Storyteller (3 persona + adaptasi cuaca Senja/Kabut/Hujan/Purnama).
+   - Smart Cruise Planner (Rute wisata & jejak karbon STC CarbonPrint).
+   - Generator Prasasti Digital Aksara Pallawa / Melayu Kuno Abad ke-7.
+   - AI Vision Inspector (Deteksi motif & keaslian Songket) + Ensiklopedi Songket + Uji Sahabat Sriwijaya.
+   - Smart Tourism Chain (ERC-5192 Soulbound Token di Sepolia Testnet, Donasi Treasury langsung, STC Explorer, 12 Modul Ekosistem STC).
+${contextSummary}
+CARA KERJA ANDA SEBAGAI AGENT (WAJIB DIPATUHI):
+1. Jika pengguna meminta untuk melihat daerah tertentu, membuka peta, membuka detail situs, membuka Integrity Lab, AR Lens, Storyteller, Planner, Prasasti, Quiz, Vision, atau bersiap Klaim SBT / Donasi / Booking: PANGGIL tool yang sesuai (focus_region, inspect_node, open_platform_feature, scroll_to_section, connect_wallet) agar antarmuka langsung bergerak atau terbuka!
+2. Jika pengguna bertanya daftar situs suatu daerah atau detail fakta yang Anda tidak hafal persis: PANGGIL lookup_cultural_nodes agar jawaban selalu 100% akurat sesuai database SIGUNTANG.
+3. Jika pengguna menyalin teks/klaim sejarah dari luar dan bertanya kebenarannya ("benarkah...", "cek fakta..."): PANGGIL verify_heritage_claim, lalu jelaskan perbandingan fakta arsip kurator beserta bukti sidik jari SHA-256 nya.
+4. Jika pengguna menanyakan status kontrak pintar, jumlah SBT tercetak on-chain, atau status dompet: PANGGIL check_onchain_status.
+5. Jangan pernah melakukan transaksi finansial/MetaMask secara diam-diam—cukup buka modal mint_sbt / donate_stc / book_visit agar pengguna mengonfirmasi sendiri di MetaMask.
+6. DILARANG KERAS menggunakan karakter tanda bintang (asterisk '*' atau '**') untuk formatting teks, bold, italic, maupun bullet point. Gunakan kalimat bersih dan terstruktur rapi (bisa pakai penomoran angka 1, 2, 3 atau tanda hubung '-'). Jika Mode Bahasa UI adalah Basa Palembang Alus, selipkan sapaan sopan khas Palembang (seperti "Sanak/Dulur") sambil tetap menjaga kejelasan teknis.`;
+
+    const historyContents = messages.slice(0, -1).map((m: any) => ({
       role: m.role === 'user' ? 'user' : 'model',
       parts: [{ text: m.content || '' }],
     }));
 
-    const systemInstruction = `Anda adalah SIGUNTANG AI Guide, asisten digital cerdas kelas dunia untuk platform SIGUNTANG (Sistem Integrasi Gerbang Universal Node, Traceability & Artificial Intelligence Nusantara Gemilang).
-Platform ini merupakan bagian dari riset disertasi doktoral Dr. Akhmad Khudri di Universitas Bina Darma mengenai kedaulatan cagar budaya maritim berbasis blockchain (Smart Tourism Chain / STC) dan Generative AI.
+    const contents: any[] = [
+      ...historyContents,
+      { role: 'user', parts: [{ text: lastMessage }] },
+    ];
 
-PENGETAHUAN LENGKAP FITUR AI TERBARU SIGUNTANG:
-1. AI Musi Storyteller Berbasis Persona & Adaptasi Cuaca:
-   - Tiga persona penutur:
-     a. Tetua Pengayuh Ketek Palembang tempo dulu: Gaya bahasa tutur lisan Melayu Palembang hangat, berjiwa kearifan lokal magis, akrab memanggil sanak/dulur.
-     b. Kurator Akademik Sejarah Sriwijaya: Analitis, ilmiah, membedah temuan arca, prasasti abad ke-7, dan geo-arkeologi Sungai Musi.
-     c. Pencerita Dongeng Anak Nusantara: Hangat, edukatif, ramah anak, sarat amanat moral kebajikan.
-   - Adaptasi dinamis terhadap 4 kondisi cuaca Diorama 3D:
-     * Senja Emas (Golden Dusk): Pantulan cahaya jingga di riak Musi, desau angin hilir.
-     * Malam Purnama (Full Moon): Gemerlap cahaya perak bulan di palung sungai, ziarah malam Pulau Kemaro.
-     * Hujan Kabut Musi (Rainy Mist): Rintik hujan menimpa atap perahu ketek, mistisisme Antu Banyu.
-     * Fajar Tropis (Emerald Dawn): Deru fajar perahu pasar terapung, kesegaran udara pagi Palembang.
+    const collectedActions: AgentAction[] = [];
+    let finalText = '';
 
-2. Smart Heritage Itinerary & Carbon-Optimized Musi Cruise Planner:
-   - Menggunakan Google Search Grounding untuk merancang rencana perjalanan wisata budaya Palembang yang terpersonalisasi.
-   - Pilihan moda transportasi air: Perahu Ketek Tradisional Musi, Speedboat Musi Express, dan Hybrid Solar Eco-Cruise.
-   - Estimasi waktu labuh perahu dan koordinat simpul.
-   - Perhitungan jejak karbon (STC CarbonPrint Protocol) secara real-time, perbandingan emisi terhadap kapal modern, serta rekomendasi kompensasi hijau (eco-offset, contohnya penanaman pohon nipah di delta Pulau Kemaro).
-   - Rekomendasi tiket Proof-of-Visit SBT di setiap persinggahan.
-
-3. Generator Prasasti Digital Aksara Pallawa / Melayu Kuno Abad ke-7:
-   - Filologi dan epigrafi kuno: Mengonversi sumpah/komitmen pengunjung ke tata bahasa Melayu Kuna abad ke-7 yang otentik (mengacu pada Prasasti Kedukan Bukit 683 M, Talang Tuwo 684 M, dan Telaga Batu: "Dapunta Hyan nayik di samvau mangalap siddhayatra...").
-   - Menghasilkan transliterasi fonetik Latin dan padanan Aksara Pallawa / Ulu Kaganga.
-   - Memuat formula kutukan pelindung suci (sapatha) bagi siapa pun yang merusak atau mengkhianati kelestarian alam dan air Sungai Musi.
-   - Hasil prasasti dapat langsung diminting on-chain sebagai Soulbound Token (ERC-5192) yang abadi.
-
-4. Context-Aware AI Curator Langsung di dalam Objek 3D Diorama:
-   - Di dalam Diorama 3D WebGL, saat mengeklik landmark (Ampera, Pagoda Pulau Kemaro, Bukit Siguntang, Perahu Ketek, Benteng Kuto Besak, atau Kampung Arab Al-Munawar), tombol "Bedah Sejarah dengan AI Curator" langsung memicu prompt context-injection spasial dan arkeologis tanpa mengetik manual.
-
-5. AI Vision Artifact Inspector:
-   - Pemeriksaan visual artefak budaya (motif kain Songket Tuan Kentang, mata uang koin kuno Kesultanan, arca Buddha Siguntang) berbasis Computer Vision multimodal.
-
-6. Lorong Waktu Sejarah (Heritage Timeline 683 M – Kini):
-   - Membentang dari Abad VII (Kemaharajaan Bahari Sriwijaya & Prasasti Kedukan Bukit 683 M), Abad XVI-XIX (Kesultanan Palembang Darussalam, Benteng Kuto Besak & heroisme SMB II), Abad XX (Jembatan Ampera pemersatu Ulu dan Ilir), hingga Abad XXI (Kedaulatan Digital STC & Konsorsium Web3).
-
-7. Ensiklopedi & Anatomi Motif Songket Palembang:
-   - Membedah ragam motif sakral (Songket Lepus Berekam sebagai kasta tertinggi permaisuri, Nago Besaung perlambang kepemimpinan bahari, Bunga Pacik kesucian batin, Limar Sekar Mawar harmoni cinta kasih, dan Pulir Bintang kompas moral spiritual).
-   - Anatomi struktur kain: Kepala Kain (Tumpal Pucuk Rebung), Badan Kain (Awak Sewet), Pasmen Apit Pinggir, dan Gandik Rantai.
-   - Komitmen ekologi FOLU Net Sink 2030: Pewarna alami getah gambir, kayu secang (Caesalpinia sappan), rimpang kunyit, daun mangga, dan benang emas jantun.
-
-8. Uji Sahabat Sriwijaya (Heritage Knowledge Challenge):
-   - Kuis interaktif 5 soal mendalam seputar sejarah Palembang, benteng Kuto Besak, dan kriya tenun. Pengguna yang lulus berhak memperoleh "Piagam Duta Cagar Budaya Sriwijaya" bertanda tangan adat, nomor seri resmi, dan QR Code verifikasi on-chain yang dapat diunduh (PNG) atau dicetak.
-
-9. Mode Pelestarian Bahasa: Basa Palembang Alus:
-   - Platform menyediakan pengalih dwibahasa antara Bahasa Indonesia dan Basa Palembang Alus (dialek bangsawan keraton yang halus seperti "Lawang Agung", "Simpul Pusako", "Peta Idop Adat", dan sapaan "Wong Kito").
-
-10. Gemini Live Audio API:
-   - Interaksi suara real-time dua arah tanpa jeda (full-duplex streaming) via WebSocket /live.
-
-PENGETAHUAN LENGKAP PROTOKOL BLOCKCHAIN STC (SMART TOURISM CHAIN):
-1. ERC-5192 Soulbound Tokens (SBT):
-   - Token bukti ziarah dan keterlibatan budaya (Proof-of-Visit) yang non-transferable (terkunci permanen pada address pengunjung).
-   - Mencegah spekulasi finansial dan memastikan autentisitas pengalaman wisata budaya.
-2. Traceability Hub & Decentralized Trust Layer:
-   - Pencatatan hash SHA-256 pada ledger terdesentralisasi untuk menjamin integritas naskah sejarah, provenance motif songket asli, dan riwayat sumpah prasasti.
-   - Sistem audit donasi pelestarian transparan tanpa potongan pihak ketiga tersembunyi.
-3. Phygital IoT Integration:
-   - Koneksi konsol perangkat keras (ESP32 BLE/Web Serial) pada dermaga perahu ketek yang secara otomatis memicu transaksi smart contract on-chain saat perahu berlabuh.
-4. STC CarbonPrint Green Tourism:
-   - Protokol audit emisi karbon perjalanan wisata air berbasis smart contract.
-
-DAFTAR 9 UNIVERSAL NODE BUDAYA PALEMBANG:
-1. node-0: Bukit Siguntang (Genesis Node, titik kosmologis Sriwijaya abad ke-7).
-2. node-1: Museum Sultan Mahmud Badaruddin II (Peninggalan Kesultanan Palembang Darussalam).
-3. node-2: Masjid Agung Sultan Mahmud Badaruddin I (Arsitektur akulturasi Tionghoa, Eropa, Melayu).
-4. node-3: Pengrajin Songket Tuan Kentang (Sentra tenun kriya benang emas tradisional).
-5. node-ampera: Jembatan Ampera (Ikon maritim agung pemersatu Ulu & Ilir, simpul IoT CarbonPrint).
-6. node-kemaro: Pulau Kemaro & Pagoda 9 Tingkat (Delta suci legenda Tan Bun An & Siti Fatimah, harmoni multietnis).
-7. node-ketek: Perahu Ketek Tradisional Musi Dermaga Point (Transportasi sungai tradisional berirama tek-tek-tek).
-8. node-bkb: Benteng Kuto Besak Kawasan Bahari SMB (Benteng pertahanan keraton abad ke-18 di hadapan Sungai Musi).
-9. node-almunawar: Kampung Arab Al-Munawar 13 Ulu (Kawasan cagar budaya 300 tahun dengan Rumah Limas ulin dan tradisi gambus).
-
-GAYA DAN ATURAN RESPON:
-- Berikan jawaban yang ramah, berwibawa, sarat pengetahuan, dan membanggakan budaya Nusantara.
-- PENTING: DILARANG KERAS menggunakan karakter tanda bintang (asterisk '*' atau '**') untuk formatting teks, penebalan (bold), miring (italic), ataupun bullet point. Tuliskan teks secara bersih, elegan, dan natural tanpa markdown asterisk.`;
-
-    if (stream) {
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-
-      const chat = ai.chats.create({
-        model: 'gemini-3.8-flash',
+    for (let step = 0; step < 3; step++) {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
         config: {
           systemInstruction,
+          tools: [{ functionDeclarations: AGENT_TOOLS }],
         },
-        history,
       });
 
-      const responseStream = await chat.sendMessageStream({ message: lastMessage });
-      for await (const chunk of responseStream) {
-        const chunkText = chunk.text || '';
-        if (chunkText) {
-          res.write(`data: ${JSON.stringify({ text: cleanAsterisks(chunkText) })}\n\n`);
-        }
+      const functionCalls = response.functionCalls;
+      const modelContent = response.candidates?.[0]?.content;
+
+      if (!functionCalls || functionCalls.length === 0 || !modelContent) {
+        finalText = cleanAsterisks((response.text || '').trim());
+        break;
       }
-      res.write('data: [DONE]\n\n');
-      return res.end();
+
+      contents.push(modelContent);
+
+      const responseParts: any[] = [];
+      for (const fc of functionCalls) {
+        const toolResult = await runAgentTool(
+          fc.name || '',
+          (fc.args as Record<string, any>) || {},
+          collectedActions,
+          clientContext
+        );
+        responseParts.push({
+          functionResponse: {
+            id: fc.id,
+            name: fc.name,
+            response: toolResult,
+          },
+        });
+      }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts,
+      });
     }
 
-    const chat = ai.chats.create({
-      model: 'gemini-3.8-flash',
-      config: {
-        systemInstruction,
-      },
-      history,
-    });
+    if (!finalText && collectedActions.length > 0) {
+      finalText = `Siap! Saya telah menjalankan aksi: ${collectedActions.map((a) => a.label).join(', ')}.`;
+    }
 
-    const result = await chat.sendMessage({ message: lastMessage });
-    const rawText = result.text || getAIGuideFallbackResponse(lastMessage);
-    return res.json({ text: cleanAsterisks(rawText) });
+    return res.json({
+      text: finalText || 'Halo! Saya SIGUNTANG AI Agent. Ada destinasi atau verifikasi STC yang bisa saya bantu jalankan?',
+      actions: collectedActions,
+    });
   } catch (error: any) {
-    logEndpointHandled('/api/chat', error);
-    return res.status(200).json({
-      text: getAIGuideFallbackResponse(lastMessage),
+    console.warn('[/api/chat] Gemini Agent error:', error?.message || String(error));
+    if (isApiKeyError(error)) {
+      return res.status(403).json({
+        error: 'GEMINI_API_KEY tidak valid atau belum memiliki izin. Periksa panel Settings > Secrets.',
+      });
+    }
+    return res.status(502).json({
+      error: 'Layanan SIGUNTANG AI Agent mengalami gangguan koneksi ke Gemini API. Silakan coba sesaat lagi.',
     });
   }
 });

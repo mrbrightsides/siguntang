@@ -32,6 +32,7 @@ import {
 interface STCIntegrityLabModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: LabTab;
 }
 
 type LabTab = 'narrative' | 'msme' | 'visual' | 'sandbox';
@@ -346,8 +347,14 @@ async function computeSha256Hex(input: string): Promise<string> {
   return sha256Fallback(utf8Bytes);
 }
 
-export function STCIntegrityLabModal({ isOpen, onClose }: STCIntegrityLabModalProps) {
-  const [activeTab, setActiveTab] = useState<LabTab>('narrative');
+export function STCIntegrityLabModal({ isOpen, onClose, initialTab }: STCIntegrityLabModalProps) {
+  const [activeTab, setActiveTab] = useState<LabTab>(initialTab || 'narrative');
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   // TAB 1 STATE: Narrative Tampering
   const [selectedHistId, setSelectedHistId] = useState<string>(HISTORICAL_CASES[0].id);
