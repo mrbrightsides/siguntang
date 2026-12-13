@@ -39,6 +39,7 @@ import { SongketMotifModal } from './components/SongketMotifModal';
 import { HeritageQuizModal } from './components/HeritageQuizModal';
 import { ARHeritageViewerModal } from './components/ARHeritageViewerModal';
 import { TermsOfServiceModal } from './components/TermsOfServiceModal';
+import { STCIntegrityLabModal } from './components/STCIntegrityLabModal';
 import { useLanguage } from './context/LanguageContext';
 import { MusiWeatherType } from './services/musiAudioEngine';
 import { connectWallet, WalletState, recordTraceabilityTransaction } from './services/blockchainService';
@@ -76,6 +77,7 @@ export default function App() {
   const [isQuizModalOpen, setIsQuizModalOpen] = useState(false);
   const [isARViewerOpen, setIsARViewerOpen] = useState(false);
   const [arTargetNode, setArTargetNode] = useState<UniversalNode | null>(null);
+  const [isIntegrityLabOpen, setIsIntegrityLabOpen] = useState(false);
 
   // Direct URL Hash listener for #/terms or #/tos
   useEffect(() => {
@@ -169,6 +171,7 @@ export default function App() {
           setArTargetNode(null);
           setIsARViewerOpen(true);
         }}
+        onOpenIntegrityLab={() => setIsIntegrityLabOpen(true)}
       />
       
       {/* Hero Section - The Universal Gate */}
@@ -1134,6 +1137,12 @@ export default function App() {
           setMintTargetNode(node);
           setIsMintSBTOpen(true);
         }}
+      />
+
+      {/* STC Integrity Lab (FGD Dissemination Simulation) */}
+      <STCIntegrityLabModal
+        isOpen={isIntegrityLabOpen}
+        onClose={() => setIsIntegrityLabOpen(false)}
       />
 
       {/* Floating AI Guide & Musi Storyteller Assistant */}

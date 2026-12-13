@@ -15,6 +15,7 @@ interface NavbarProps {
   onOpenSongketModal?: () => void;
   onOpenQuiz?: () => void;
   onOpenAR?: () => void;
+  onOpenIntegrityLab?: () => void;
 }
 
 export function Navbar({ 
@@ -25,7 +26,8 @@ export function Navbar({
   onOpenAIVision,
   onOpenSongketModal,
   onOpenQuiz,
-  onOpenAR 
+  onOpenAR,
+  onOpenIntegrityLab
 }: NavbarProps) {
   const { language, toggleLanguage, t } = useLanguage();
 
@@ -57,12 +59,25 @@ export function Navbar({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5">
+          {/* Integrity Lab Button */}
+          {onOpenIntegrityLab && (
+            <button
+              onClick={onOpenIntegrityLab}
+              title="Buka STC Integrity Lab (Simulasi AI vs Kriptografi STC)"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#8b0000] hover:bg-[#a00000] text-white rounded-xl transition-all cursor-pointer text-[10px] font-mono font-bold active:scale-95 shadow-xs whitespace-nowrap shrink-0"
+            >
+              <Shield size={13} className="text-amber-300 shrink-0" />
+              <span className="hidden sm:inline">Integrity Lab</span>
+              <span className="sm:hidden">Lab</span>
+            </button>
+          )}
+
           {/* AR Heritage Camera Lens Button */}
           {onOpenAR && (
             <button
               onClick={onOpenAR}
               title="Buka Kamera AR Cagar Budaya Palembang"
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-red-900/10 to-amber-700/10 hover:from-red-900/20 hover:to-amber-700/20 border border-amber-600/40 rounded-xl transition-all cursor-pointer text-[10px] font-mono font-bold text-amber-950 active:scale-95 shadow-xs"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-red-900/10 to-amber-700/10 hover:from-red-900/20 hover:to-amber-700/20 border border-amber-600/40 rounded-xl transition-all cursor-pointer text-[10px] font-mono font-bold text-amber-950 active:scale-95 shadow-xs whitespace-nowrap shrink-0"
             >
               <Camera size={13} className="text-[#8b0000]" />
               <span className="hidden sm:inline">AR Lens</span>

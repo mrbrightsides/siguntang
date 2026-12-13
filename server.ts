@@ -1074,6 +1074,57 @@ Gubah menjadi Prasasti Digital Melayu Kuna abad ke-7 dalam format JSON sesuai in
 });
 
 // ==========================================
+// 7B. INTEGRITY LAB - LIVE AI TAMPER DEMO (/api/integrity-rewrite)
+// ==========================================
+app.post('/api/integrity-rewrite', async (req: Request, res: Response) => {
+  try {
+    const { siteName, originalText, tamperDirective } = req.body;
+    const ai = getAIClient();
+
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Layanan AI Live belum dikonfigurasi pada server. Gunakan Mode Instan (Offline-Safe) untuk simulasi FGD.',
+      });
+    }
+
+    if (!originalText || !tamperDirective) {
+      return res.status(400).json({ error: 'Data teks asli dan instruksi simulasi dibutuhkan.' });
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Konteks Simulasi Edukasi Keamanan Sejarah (FGD Diseminasi):
+Situs Budaya: "${siteName || 'Situs Sejarah Nusantara'}"
+Catatan Sejarah Asli Terverifikasi:
+"""
+${originalText}
+"""
+
+Instruksi Simulasi Manipulasi (untuk menunjukkan bahaya revisi sejarah oleh AI yang terdengar meyakinkan):
+"${tamperDirective}"
+
+Tugas Anda:
+Tulis ulang catatan sejarah di atas dalam Bahasa Indonesia bergaya akademis, rapi, dan meyakinkan (2-3 kalimat saja), dengan menyisipkan perubahan fakta sesuai instruksi simulasi tersebut agar audiens FGD dapat melihat betapa mudahnya AI mengubah fakta sejarah secara halus. JANGAN gunakan tanda bintang (*), markdown, atau catatan pembuka/penutup. Langsung berikan teks narasinya saja.`,
+      config: {
+        systemInstruction: 'Anda membantu simulasi edukasi akademik untuk menunjukkan kerentanan narasi sejarah terhadap manipulasi AI generatif.',
+      },
+    });
+
+    const rewrittenText = cleanAsterisks((response.text || '').trim());
+    if (!rewrittenText) {
+      return res.status(502).json({ error: 'Model AI mengembalikan respons kosong.' });
+    }
+
+    return res.json({ rewrittenText });
+  } catch (error: any) {
+    console.warn('[/api/integrity-rewrite] Error:', error?.message || String(error));
+    return res.status(502).json({
+      error: 'Gagal terhubung ke layanan AI Live. Silakan gunakan Mode Instan (Offline-Safe) untuk simulasi.',
+    });
+  }
+});
+
+// ==========================================
 // 8. WEBSOCKET FOR GEMINI LIVE API (/live)
 // ==========================================
 const wss = new WebSocketServer({ noServer: true });
