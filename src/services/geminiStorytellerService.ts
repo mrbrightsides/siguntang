@@ -5,6 +5,7 @@
 
 import { cleanAsterisks } from "../lib/utils";
 import { MusiWeatherType } from "./musiAudioEngine";
+import { NodeType, UniversalNode } from "../types";
 
 export type StorytellerPersonaId = 'pengayuh-ketek' | 'kurator-sriwijaya' | 'dongeng-nusantara';
 export type GeminiTtsVoiceName = 'Puck' | 'Zephyr' | 'Kore' | 'Fenrir' | 'Charon';
@@ -283,6 +284,83 @@ export async function synthesizeOralStoryAudio(params: {
     audioUrl,
     voiceName: (data.voiceName || params.voiceName) as GeminiTtsVoiceName,
     model: data.model || 'gemini-3.8-flash-lite-tts',
+  };
+}
+
+/**
+ * Menghasilkan Audio Story (WAV 24kHz) untuk kartu Detail Simpul Budaya via Gemini Neural TTS
+ */
+export async function synthesizeNodeAudioStory(node: UniversalNode): Promise<{
+  audioUrl: string;
+  filename: string;
+  voiceName: GeminiTtsVoiceName;
+}> {
+  const voiceByType: Record<string, { voice: GeminiTtsVoiceName; style: string }> = {
+    [NodeType.HERITAGE]: {
+      voice: 'Charon',
+      style: 'Authoritative warm Indonesian cultural heritage documentary narrator with poised pacing',
+    },
+    [NodeType.RELIGION]: {
+      voice: 'Zephyr',
+      style: 'Serene, respectful, gentle Indonesian cultural audio guide with clear articulation',
+    },
+    [NodeType.MSME]: {
+      voice: 'Puck',
+      style: 'Engaging, lively, warm Indonesian artisan showcase storyteller',
+    },
+    [NodeType.CULTURE]: {
+      voice: 'Zephyr',
+      style: 'Warm, expressive Indonesian cultural heritage storyteller',
+    },
+    [NodeType.TOURISM]: {
+      voice: 'Kore',
+      style: 'Friendly, clear Indonesian sustainable tourism narrator',
+    },
+    [NodeType.COMMUNITY]: {
+      voice: 'Kore',
+      style: 'Clear, welcoming Indonesian community heritage narrator',
+    },
+  };
+
+  const selected = voiceByType[node.type] || {
+    voice: 'Zephyr' as GeminiTtsVoiceName,
+    style: 'Clear, expressive Indonesian cultural heritage audio guide',
+  };
+
+  const curatorActor = node.traceability?.[0]?.actor || 'SIGUNTANG Smart Tourism Chain';
+  const regionName = node.region || 'Palembang';
+  const spokenScript = `Panduan Audio Warisan Budaya SIGUNTANG. Simpul ${node.name}, kategori ${node.type}, terletak di ${node.location.address}, wilayah ${regionName}, Sumatera Selatan. ${node.description} Narasi dan jejak keaslian simpul ini diverifikasi oleh ${curatorActor} melalui Smart Tourism Chain.`;
+
+  const response = await fetch('/api/tts/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: spokenScript,
+      voiceName: selected.voice,
+      style: selected.style,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.audioBase64) {
+    throw new Error(
+      data.error || `Gagal menghasilkan Audio Story (HTTP ${response.status}).`
+    );
+  }
+
+  const binaryStr = atob(data.audioBase64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
+  const audioUrl = URL.createObjectURL(blob);
+  const safeId = (node.id || 'simpul').replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+
+  return {
+    audioUrl,
+    filename: `siguntang-audio-${safeId}.wav`,
+    voiceName: (data.voiceName || selected.voice) as GeminiTtsVoiceName,
   };
 }
 

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Navbar } from './components/Navbar';
 import { NodeCard } from './components/NodeCard';
@@ -42,10 +42,11 @@ import { TermsOfServiceModal } from './components/TermsOfServiceModal';
 import { STCIntegrityLabModal } from './components/STCIntegrityLabModal';
 import { useLanguage } from './context/LanguageContext';
 import { MusiWeatherType } from './services/musiAudioEngine';
+import { synthesizeNodeAudioStory } from './services/geminiStorytellerService';
 import { connectWallet, WalletState, recordTraceabilityTransaction } from './services/blockchainService';
 import { SEPOLIA_CONFIG } from './contractData';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Shield, Sparkles, ChevronRight, Globe, Database, ArrowUpRight, Map as MapIcon, X, Calendar, Wallet as DonationIcon, Download, Compass, Layers, Lock, BookOpen, Scroll, Award, Camera } from 'lucide-react';
+import { Shield, Sparkles, ChevronRight, Globe, Database, ArrowUpRight, Map as MapIcon, X, Calendar, Wallet as DonationIcon, Download, Compass, Layers, Lock, BookOpen, Scroll, Award, Camera, Volume2, VolumeX, Loader2, AlertCircle } from 'lucide-react';
 import { cn } from './lib/utils';
 
 export default function App() {
@@ -79,6 +80,36 @@ export default function App() {
   const [arTargetNode, setArTargetNode] = useState<UniversalNode | null>(null);
   const [isIntegrityLabOpen, setIsIntegrityLabOpen] = useState(false);
   const [integrityLabTab, setIntegrityLabTab] = useState<'narrative' | 'msme' | 'visual' | 'sandbox'>('narrative');
+
+  // Node Audio Story state (Gemini Neural TTS WAV)
+  const [nodeAudioLoading, setNodeAudioLoading] = useState<'play' | 'download' | null>(null);
+  const [nodeAudioPlaying, setNodeAudioPlaying] = useState(false);
+  const [nodeAudioError, setNodeAudioError] = useState<string | null>(null);
+  const nodeAudioCacheRef = useRef<
+    Record<string, { audioUrl: string; filename: string; voiceName: string }>
+  >({});
+  const nodeAudioElRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    if (nodeAudioElRef.current) {
+      nodeAudioElRef.current.pause();
+      nodeAudioElRef.current.currentTime = 0;
+      nodeAudioElRef.current = null;
+    }
+    setNodeAudioPlaying(false);
+    setNodeAudioError(null);
+  }, [selectedNode?.id]);
+
+  useEffect(() => {
+    const cache = nodeAudioCacheRef.current;
+    return () => {
+      if (nodeAudioElRef.current) {
+        nodeAudioElRef.current.pause();
+        nodeAudioElRef.current = null;
+      }
+      Object.values(cache).forEach((entry) => URL.revokeObjectURL(entry.audioUrl));
+    };
+  }, []);
 
   // Direct URL Hash listener for #/terms or #/tos
   useEffect(() => {
@@ -128,6 +159,67 @@ export default function App() {
     const state = await connectWallet();
     if (state) {
       setWallet(state);
+    }
+  };
+
+  const getOrCreateNodeAudio = async (node: UniversalNode) => {
+    const existing = nodeAudioCacheRef.current[node.id];
+    if (existing) return existing;
+    const generated = await synthesizeNodeAudioStory(node);
+    nodeAudioCacheRef.current[node.id] = generated;
+    return generated;
+  };
+
+  const handleToggleNodeAudioPlay = async (node: UniversalNode) => {
+    if (nodeAudioPlaying && nodeAudioElRef.current) {
+      nodeAudioElRef.current.pause();
+      nodeAudioElRef.current.currentTime = 0;
+      nodeAudioElRef.current = null;
+      setNodeAudioPlaying(false);
+      return;
+    }
+    if (nodeAudioLoading) return;
+
+    setNodeAudioError(null);
+    setNodeAudioLoading('play');
+    try {
+      const entry = await getOrCreateNodeAudio(node);
+      const audio = new Audio(entry.audioUrl);
+      nodeAudioElRef.current = audio;
+      audio.onended = () => {
+        setNodeAudioPlaying(false);
+        nodeAudioElRef.current = null;
+      };
+      audio.onerror = () => {
+        setNodeAudioPlaying(false);
+        nodeAudioElRef.current = null;
+        setNodeAudioError('Gagal memutar audio WAV di browser.');
+      };
+      await audio.play();
+      setNodeAudioPlaying(true);
+    } catch (err: any) {
+      setNodeAudioError(err?.message || 'Gagal menyiapkan Audio Story untuk simpul ini.');
+    } finally {
+      setNodeAudioLoading(null);
+    }
+  };
+
+  const handleDownloadNodeAudio = async (node: UniversalNode) => {
+    if (nodeAudioLoading) return;
+    setNodeAudioError(null);
+    setNodeAudioLoading('download');
+    try {
+      const entry = await getOrCreateNodeAudio(node);
+      const link = document.createElement('a');
+      link.href = entry.audioUrl;
+      link.download = entry.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err: any) {
+      setNodeAudioError(err?.message || 'Gagal mengunduh Audio Story (.wav).');
+    } finally {
+      setNodeAudioLoading(null);
     }
   };
 
@@ -1124,10 +1216,61 @@ export default function App() {
                     View Secure Traceability
                     <Shield size={16} />
                   </button>
-                  <button className="w-full py-3.5 bg-transparent border border-black/10 text-black rounded-2xl font-bold text-[10px] uppercase tracking-[0.2em] hover:bg-black/5 transition-all flex items-center justify-center gap-3 cursor-pointer">
-                    Download Audio Story
-                    <Download size={16} />
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleNodeAudioPlay(selectedNode)}
+                      disabled={nodeAudioLoading !== null}
+                      className={cn(
+                        'py-3.5 px-4 rounded-2xl font-bold text-[10px] uppercase tracking-[0.16em] transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-60',
+                        nodeAudioPlaying
+                          ? 'bg-amber-400 text-stone-950 border border-amber-500'
+                          : 'bg-[#f5f2ed] hover:bg-[#ebe5dc] text-stone-900 border border-black/10'
+                      )}
+                    >
+                      {nodeAudioLoading === 'play' ? (
+                        <>
+                          <Loader2 size={15} className="animate-spin" />
+                          Membuat Suara...
+                        </>
+                      ) : nodeAudioPlaying ? (
+                        <>
+                          <VolumeX size={15} />
+                          Hentikan Audio
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 size={15} />
+                          Dengar Audio Story
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadNodeAudio(selectedNode)}
+                      disabled={nodeAudioLoading !== null}
+                      className="py-3.5 px-4 bg-transparent border border-black/10 text-black rounded-2xl font-bold text-[10px] uppercase tracking-[0.16em] hover:bg-black/5 transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {nodeAudioLoading === 'download' ? (
+                        <>
+                          <Loader2 size={15} className="animate-spin" />
+                          Menyiapkan WAV...
+                        </>
+                      ) : (
+                        <>
+                          Download Audio Story
+                          <Download size={15} />
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {nodeAudioError && (
+                    <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[11px] flex items-start gap-2">
+                      <AlertCircle size={14} className="shrink-0 mt-0.5 text-red-600" />
+                      <span>{nodeAudioError}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </motion.div>
