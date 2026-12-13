@@ -44,6 +44,20 @@ function getAIClient(): GoogleGenAI | null {
   });
 }
 
+// Dedicated module-scope TTS client (speechMetadata & speechConfig require v1beta)
+const ttsApiKey = (process.env.GEMINI_API_KEY || '').trim();
+const ttsAi = ttsApiKey
+  ? new GoogleGenAI({
+      apiKey: ttsApiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
 function cleanAsterisks(text: string): string {
   if (!text) return '';
   return text.replace(/\*\*(.*?)\*\*/g, '$1').replace(/\*(.*?)\*/g, '$1');
@@ -1126,6 +1140,89 @@ Bawakan narasi secara mendalam dan penuh penghayatan.`;
       proverbMeaning: 'Tetaplah waspada dan rendah hati di hadapan keagungan alam ciptaan Yang Maha Kuasa.',
       moralLesson: 'Jaga keharmonisan antara manusia, sejarah, dan lingkungan sungai.',
       stcLedgerProof: 'Katalog tutur lisan STC Heritage Ledger.',
+    });
+  }
+});
+
+// ==========================================
+// 5B. GEMINI NEURAL TTS ENDPOINT (/api/tts/speak)
+// ==========================================
+const ALLOWED_TTS_VOICES = ['Puck', 'Zephyr', 'Kore', 'Fenrir', 'Charon'] as const;
+
+app.post('/api/tts/speak', async (req: Request, res: Response) => {
+  try {
+    if (!ttsAi) {
+      return res.status(503).json({
+        error: 'Layanan Gemini Neural TTS memerlukan GEMINI_API_KEY aktif pada Settings > Secrets.',
+      });
+    }
+
+    const { text, voiceName, style } = req.body || {};
+    const cleanedText = cleanAsterisks(String(text || ''))
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2200);
+
+    if (!cleanedText) {
+      return res.status(400).json({ error: 'Teks narasi untuk dibacakan tidak boleh kosong.' });
+    }
+
+    const selectedVoice = ALLOWED_TTS_VOICES.includes(voiceName) ? voiceName : 'Zephyr';
+    const voiceStyle =
+      cleanAsterisks(String(style || '')).trim() ||
+      'Warm, expressive Indonesian cultural storyteller with natural pacing and clear articulation';
+
+    const response = await ttsAi.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanedText,
+              speechMetadata: {
+                style: voiceStyle,
+              },
+            } as any,
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: selectedVoice },
+          },
+        },
+      },
+    });
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData?.data);
+    const base64Audio = audioPart?.inlineData?.data;
+    const mimeType = audioPart?.inlineData?.mimeType || 'audio/wav';
+
+    if (!base64Audio) {
+      return res.status(502).json({
+        error: 'Model Gemini TTS tidak mengembalikan data audio. Silakan coba lagi.',
+      });
+    }
+
+    return res.json({
+      audioBase64: base64Audio,
+      mimeType,
+      voiceName: selectedVoice,
+      model: 'gemini-3.8-flash-lite-tts',
+    });
+  } catch (error: any) {
+    console.warn('[/api/tts/speak] Gemini TTS error:', error?.message || String(error));
+    if (isApiKeyError(error)) {
+      return res.status(403).json({
+        error: 'GEMINI_API_KEY tidak valid atau belum diizinkan untuk layanan Gemini TTS.',
+      });
+    }
+    return res.status(502).json({
+      error: `Gagal menghasilkan suara neural (${error?.message || 'upstream error'}).`,
     });
   }
 });

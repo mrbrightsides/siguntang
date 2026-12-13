@@ -7,6 +7,21 @@ import { cleanAsterisks } from "../lib/utils";
 import { MusiWeatherType } from "./musiAudioEngine";
 
 export type StorytellerPersonaId = 'pengayuh-ketek' | 'kurator-sriwijaya' | 'dongeng-nusantara';
+export type GeminiTtsVoiceName = 'Puck' | 'Zephyr' | 'Kore' | 'Fenrir' | 'Charon';
+
+export interface GeminiVoiceOption {
+  id: GeminiTtsVoiceName;
+  name: string;
+  character: string;
+}
+
+export const GEMINI_TTS_VOICES: GeminiVoiceOption[] = [
+  { id: 'Puck', name: 'Puck', character: 'Cerah, Ekspresif & Lincah' },
+  { id: 'Zephyr', name: 'Zephyr', character: 'Hangat, Lembut & Mengalir' },
+  { id: 'Charon', name: 'Charon', character: 'Dalam, Tenang & Berwibawa' },
+  { id: 'Kore', name: 'Kore', character: 'Jernih, Tegas & Kuratorial' },
+  { id: 'Fenrir', name: 'Fenrir', character: 'Berat, Dramatis & Epik' },
+];
 
 export interface StorytellerPersona {
   id: StorytellerPersonaId;
@@ -18,6 +33,8 @@ export interface StorytellerPersona {
   description: string;
   pitch: number;
   rate: number;
+  defaultVoice: GeminiTtsVoiceName;
+  ttsStylePrompt: string;
 }
 
 export const STORYTELLER_PERSONAS: StorytellerPersona[] = [
@@ -30,7 +47,10 @@ export const STORYTELLER_PERSONAS: StorytellerPersona[] = [
     greetingExcerpt: 'Apo kabar sanak dulur, mari duduk di buritan perahu ketek aku...',
     description: 'Nakhoda sepuh yang telah 45 tahun mendayung ketek menyusuri 750 km Sungai Musi. Menceritakan mitos pusaran palung air, suara mesin tempel, dan bisikan angin muson tempo dulu.',
     pitch: 0.92,
-    rate: 0.92
+    rate: 0.92,
+    defaultVoice: 'Charon',
+    ttsStylePrompt:
+      'Wise elderly Indonesian river boatman storytelling in warm conversational Palembang Malay-Indonesian cadence, expressive natural pauses, heartfelt and grounded',
   },
   {
     id: 'kurator-sriwijaya',
@@ -41,7 +61,10 @@ export const STORYTELLER_PERSONAS: StorytellerPersona[] = [
     greetingExcerpt: 'Berdasarkan telaah epigrafi prasasti abad ke-7 dan catatan I-Tsing...',
     description: 'Pakar sejarah maritim Nusantara lulusan arkeologi yang menelaah bukti fisik Prasasti Kedukan Bukit, arca Buddha Amarawati, geomorfologi aluvial, dan kronik perniagaan trans-samudera.',
     pitch: 1.05,
-    rate: 1.0
+    rate: 1.0,
+    defaultVoice: 'Puck',
+    ttsStylePrompt:
+      'Articulate Indonesian museum curator and historian, engaging documentary narration with clear pronunciation, poised cadence, and scholarly warmth',
   },
   {
     id: 'dongeng-nusantara',
@@ -52,8 +75,11 @@ export const STORYTELLER_PERSONAS: StorytellerPersona[] = [
     greetingExcerpt: 'Adik-adik manis dan sahabat budaya, dengarkanlah hikayat luhur ini...',
     description: 'Pencerita sastra lisan dengan tutur bahasa lembut yang menanamkan pesan moral welas asih, kerendahan hati, kejujuran, dan kecintaan pada tanah air Nusantara.',
     pitch: 1.15,
-    rate: 0.95
-  }
+    rate: 0.95,
+    defaultVoice: 'Zephyr',
+    ttsStylePrompt:
+      'Gentle, melodic Indonesian folktale storyteller for families, soothing yet lively expressive intonation with warm maternal cadence',
+  },
 ];
 
 export interface MusiFolkloreTopic {
@@ -213,7 +239,55 @@ function getFallbackOralStory(
 }
 
 /**
- * Pemutar suara tutur lisan dengan penyesuaian pitch dan rate sesuai persona
+ * Menghasilkan audio tutur lisan neural (WAV 24kHz) via Gemini TTS (/api/tts/speak)
+ */
+export async function synthesizeOralStoryAudio(params: {
+  text: string;
+  voiceName: GeminiTtsVoiceName;
+  persona: StorytellerPersona;
+  weather: MusiWeatherType;
+}): Promise<{ audioUrl: string; voiceName: GeminiTtsVoiceName; model: string }> {
+  const weatherToneMap: Record<MusiWeatherType, string> = {
+    senja: 'calm golden twilight ambiance',
+    purnama: 'mystical quiet moonlit river mood',
+    kabut: 'misty mysterious morning river tone',
+    hujan: 'intimate storytelling under steady tropical river rain',
+  };
+
+  const response = await fetch('/api/tts/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: params.text,
+      voiceName: params.voiceName,
+      style: `${params.persona.ttsStylePrompt}, ${weatherToneMap[params.weather]}`,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.audioBase64) {
+    throw new Error(
+      data.error || `Gagal menghasilkan suara neural (HTTP ${response.status}).`
+    );
+  }
+
+  const binaryStr = atob(data.audioBase64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
+  const audioUrl = URL.createObjectURL(blob);
+
+  return {
+    audioUrl,
+    voiceName: (data.voiceName || params.voiceName) as GeminiTtsVoiceName,
+    model: data.model || 'gemini-3.8-flash-lite-tts',
+  };
+}
+
+/**
+ * Fallback opsional pemutar suara browser (Web Speech API) bila dibutuhkan manual
  */
 export function playOralStorySpeech(
   text: string,
