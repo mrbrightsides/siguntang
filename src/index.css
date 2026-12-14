@@ -45,23 +45,10 @@
 }
 
 @media print {
-  body * {
-    visibility: hidden;
+  @page {
+    margin: 10mm;
   }
-  #printable-stc-certificate, #printable-stc-certificate * {
-    visibility: visible;
-  }
-  #printable-stc-certificate {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: 100vw;
-    height: 100vh;
-    margin: 0;
-    padding: 20px;
-    box-shadow: none !important;
-    border: 6px solid #8b0000 !important;
-    background: #fbf7ee !important;
+  body {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
