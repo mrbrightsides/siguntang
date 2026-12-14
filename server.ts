@@ -1581,6 +1581,98 @@ Tulis ulang catatan sejarah di atas dalam Bahasa Indonesia bergaya akademis, rap
 });
 
 // ==========================================
+// 7C. PINATA IPFS PINNING PROXY (/api/ipfs/pin)
+// ==========================================
+function normalizePinataGateway(rawGateway?: string): string {
+  const cleaned = (rawGateway || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/ipfs\/?.*$/i, '')
+    .replace(/\/+$/, '');
+
+  if (
+    !cleaned ||
+    !/^[a-zA-Z0-9.-]+$/.test(cleaned) ||
+    cleaned === 'localhost' ||
+    cleaned.startsWith('127.') ||
+    cleaned.startsWith('10.') ||
+    cleaned.startsWith('192.168.') ||
+    cleaned.startsWith('169.254.')
+  ) {
+    return 'gateway.pinata.cloud';
+  }
+  return cleaned;
+}
+
+app.post('/api/ipfs/pin', async (req: Request, res: Response) => {
+  try {
+    const pinataJwt = (process.env.PINATA_JWT || '').trim();
+    if (!pinataJwt) {
+      return res.status(503).json({
+        error: 'PINATA_JWT belum dikonfigurasi pada Secrets / Environment Variables server.',
+        unconfigured: true,
+      });
+    }
+
+    const { metadata } = req.body || {};
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+      return res.status(400).json({ error: 'Objek metadata SBT yang valid wajib disertakan.' });
+    }
+
+    const serialized = JSON.stringify(metadata);
+    if (serialized.length > 512 * 1024) {
+      return res.status(413).json({ error: 'Ukuran metadata JSON melebihi batas 512 KB.' });
+    }
+
+    const rawNodeId = String(metadata?.properties?.nodeId || 'cultural-node').replace(
+      /[^a-zA-Z0-9_-]/g,
+      '-'
+    );
+
+    const pinRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pinataJwt}`,
+      },
+      body: JSON.stringify({
+        pinataContent: metadata,
+        pinataMetadata: {
+          name: `SIGUNTANG-SBT-${rawNodeId}-${Date.now()}.json`,
+        },
+      }),
+    });
+
+    const pinData: any = await pinRes.json().catch(() => ({}));
+    if (!pinRes.ok || !pinData?.IpfsHash) {
+      const upstreamMsg =
+        pinData?.error?.reason ||
+        pinData?.error?.details ||
+        pinData?.message ||
+        `Pinata merespons HTTP ${pinRes.status}`;
+      return res.status(pinRes.status >= 400 && pinRes.status < 500 ? pinRes.status : 502).json({
+        error: `Gagal pin metadata ke Pinata IPFS: ${upstreamMsg}`,
+      });
+    }
+
+    const cid = String(pinData.IpfsHash);
+    const gatewayHost = normalizePinataGateway(process.env.PINATA_GATEWAY);
+
+    return res.json({
+      cid,
+      ipfsUri: `ipfs://${cid}`,
+      gatewayUrl: `https://${gatewayHost}/ipfs/${cid}`,
+      pinnedProvider: 'pinata',
+    });
+  } catch (error: any) {
+    console.warn('[/api/ipfs/pin] Pinata error:', error?.message || String(error));
+    return res.status(502).json({
+      error: `Gagal terhubung ke layanan Pinata Cloud: ${error?.message || 'upstream error'}`,
+    });
+  }
+});
+
+// ==========================================
 // 8. WEBSOCKET FOR GEMINI LIVE API (/live)
 // ==========================================
 const wss = new WebSocketServer({ noServer: true });
